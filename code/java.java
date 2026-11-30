@@ -502,12 +502,17 @@ public class Main {
         try {
             visibleReactionClass = Class.forName(
                     "org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble$VisibleReaction");
-            mVrFromCustomEmoji = visibleReactionClass.getMethod("fromCustomEmoji", Long.TYPE);
+            try {
+                mVrFromCustomEmoji = visibleReactionClass.getMethod("fromCustomEmoji", Long.class);
+            } catch (Throwable t) {
+                mVrFromCustomEmoji = visibleReactionClass.getMethod("fromCustomEmoji", Long.TYPE);
+            }
             mVrFromEmojicon = visibleReactionClass.getMethod("fromEmojicon", String.class);
             fVrIsStar = visibleReactionClass.getField("isStar");
             fVrDocumentId = visibleReactionClass.getField("documentId");
             fVrEmojicon = visibleReactionClass.getField("emojicon");
-        } catch (Throwable ignore) {
+        } catch (Throwable t) {
+            log("initReflection VisibleReaction: " + t);
             visibleReactionClass = null;
         }
         try {
