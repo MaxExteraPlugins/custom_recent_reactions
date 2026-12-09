@@ -50,6 +50,7 @@ import org.telegram.ui.SelectAnimatedEmojiDialog;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -2168,54 +2169,113 @@ public class Main {
                 Method[] methods = SelectAnimatedEmojiDialog.class.getDeclaredMethods();
                 for (int i = 0; i < methods.length; i++) {
                     Method m = methods[i];
+                    if (Modifier.isAbstract(m.getModifiers())) {
+                        continue;
+                    }
                     String name = m.getName();
                     if ("onReactionClick".equals(name)) {
-                        m.setAccessible(true);
-                        pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            public void beforeHookedMethod(MethodHookParam param) {
-                                if (param.thisObject != emojiDialog) {
-                                    return;
+                        try {
+                            m.setAccessible(true);
+                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override
+                                public void beforeHookedMethod(MethodHookParam param) {
+                                    if (param.thisObject != emojiDialog) {
+                                        return;
+                                    }
+                                    param.setResult(null);
+                                    Object reaction = param.args != null && param.args.length > 1 ? param.args[1] : null;
+                                    if (reaction == null || vrIsStar(reaction)) {
+                                        return;
+                                    }
+                                    long docId = vrDocumentId(reaction);
+                                    String emojicon = vrEmojicon(reaction);
+                                    String key;
+                                    if (docId != 0) {
+                                        key = "doc:" + docId;
+                                    } else if (emojicon != null) {
+                                        key = normalizeItem("e:" + emojicon);
+                                    } else {
+                                        return;
+                                    }
+                                    toggleEmoji(key);
                                 }
-                                param.setResult(null);
-                                Object reaction = param.args != null && param.args.length > 1 ? param.args[1] : null;
-                                if (reaction == null || vrIsStar(reaction)) {
-                                    return;
+                            }));
+                        } catch (Throwable t) {
+                            log("installPickerHooks onReactionClick: " + t);
+                        }
+                    } else if ("onStickerClick".equals(name)) {
+                        try {
+                            m.setAccessible(true);
+                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override
+                                public void beforeHookedMethod(MethodHookParam param) {
+                                    if (param.thisObject != emojiDialog) {
+                                        return;
+                                    }
+                                    param.setResult(null);
+                                    TLRPC.Document doc = param.args != null && param.args.length > 1
+                                            && param.args[1] instanceof TLRPC.Document
+                                            ? (TLRPC.Document) param.args[1] : null;
+                                    if (doc != null && doc.id != 0) {
+                                        toggleEmoji("doc:" + doc.id);
+                                    }
                                 }
-                                long docId = vrDocumentId(reaction);
-                                String emojicon = vrEmojicon(reaction);
-                                String key;
-                                if (docId != 0) {
-                                    key = "doc:" + docId;
-                                } else if (emojicon != null) {
-                                    key = normalizeItem("e:" + emojicon);
-                                } else {
-                                    return;
+                            }));
+                        } catch (Throwable t) {
+                            log("installPickerHooks onStickerClick: " + t);
+                        }
+                    } else if ("onEmojiClick".equals(name)) {
+                        try {
+                            m.setAccessible(true);
+                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override
+                                public void beforeHookedMethod(MethodHookParam param) {
+                                    if (param.thisObject != emojiDialog) {
+                                        return;
+                                    }
+                                    param.setResult(null);
+                                    AnimatedEmojiSpan span = param.args != null && param.args.length > 1
+                                            && param.args[1] instanceof AnimatedEmojiSpan
+                                            ? (AnimatedEmojiSpan) param.args[1] : null;
+                                    if (span != null) {
+                                        long docId = span.getDocumentId();
+                                        if (docId == 0 && span.document != null) {
+                                            docId = span.document.id;
+                                        }
+                                        if (docId != 0) {
+                                            toggleEmoji("doc:" + docId);
+                                        }
+                                    }
                                 }
-                                toggleEmoji(key);
-                            }
-                        }));
+                            }));
+                        } catch (Throwable t) {
+                            log("installPickerHooks onEmojiClick: " + t);
+                        }
                     } else if ("onEmojiSelected".equals(name)) {
-                        m.setAccessible(true);
                         final int argc = m.getParameterTypes().length;
-                        pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            public void beforeHookedMethod(MethodHookParam param) {
-                                if (param.thisObject != emojiDialog) {
-                                    return;
+                        try {
+                            m.setAccessible(true);
+                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override
+                                public void beforeHookedMethod(MethodHookParam param) {
+                                    if (param.thisObject != emojiDialog) {
+                                        return;
+                                    }
+                                    param.setResult(null);
+                                    Long documentId = param.args != null && param.args.length > 1 && param.args[1] instanceof Long
+                                            ? (Long) param.args[1] : null;
+                                    String emoticon = argc >= 6 && param.args != null && param.args.length > 5 && param.args[5] instanceof String
+                                            ? (String) param.args[5] : null;
+                                    if (documentId != null && documentId != 0) {
+                                        toggleEmoji("doc:" + documentId);
+                                    } else if (emoticon != null) {
+                                        toggleEmoji(normalizeItem("e:" + emoticon));
+                                    }
                                 }
-                                param.setResult(null);
-                                Long documentId = param.args != null && param.args.length > 1 && param.args[1] instanceof Long
-                                        ? (Long) param.args[1] : null;
-                                String emoticon = argc >= 6 && param.args != null && param.args.length > 5 && param.args[5] instanceof String
-                                        ? (String) param.args[5] : null;
-                                if (documentId != null && documentId != 0) {
-                                    toggleEmoji("doc:" + documentId);
-                                } else if (emoticon != null) {
-                                    toggleEmoji(normalizeItem("e:" + emoticon));
-                                }
-                            }
-                        }));
+                            }));
+                        } catch (Throwable t) {
+                            log("installPickerHooks onEmojiSelected: " + t);
+                        }
                     }
                 }
             } catch (Throwable t) {
