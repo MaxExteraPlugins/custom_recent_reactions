@@ -106,8 +106,10 @@ public class Main {
 
     private static List<String> stdEmojiCache;
     private static long stdEmojiCacheAt;
+    private static int stdEmojiCacheAccount = -1;
     private static HashSet<String> availableSetCache;
     private static long availableSetCacheAt;
+    private static int availableSetCacheAccount = -1;
 
     // ------------------------------------------------------------------
     // hooks / lifecycle
@@ -128,6 +130,9 @@ public class Main {
     private static Constructor<?> cHolderView;
     private static Constructor<?> cInternalImageView;
     private static Method mSetReaction;
+    private static boolean mSetReactionIsStatic;
+    private static Method mSetRecentReactions;
+    private static Method mSetSelectedReactions;
     private static Method mShowCustomDialog;
     private static Class<?> holderViewClass;
     private static Field fHolderCurrentReaction;
@@ -149,7 +154,6 @@ public class Main {
     private static final long CLOSING_WINDOW_MS = 800L;
     // cheap guard for the global hooks: true only while an extra-row panel lives
     private static volatile boolean anyExtraRowActive;
-    private static volatile ReactionsContainerLayout lastPanelWithExtraRow;
 
     private static final class ExtraRowState {
         boolean pending;
@@ -162,6 +166,9 @@ public class Main {
         int btnHeight;
         int cellWidth;
         int rvTop;
+        LinearLayout row2;
+        View x8;
+        View plus2;
     }
 
     // ==================================================================
@@ -208,13 +215,15 @@ public class Main {
                 teardownExtraRow(rcl, st);
             }
         }
-        for (XC_MethodHook.Unhook u : hooks) {
-            try {
-                u.unhook();
-            } catch (Throwable ignore) {
+        synchronized (hooks) {
+            for (XC_MethodHook.Unhook u : hooks) {
+                try {
+                    u.unhook();
+                } catch (Throwable ignore) {
+                }
             }
+            hooks.clear();
         }
-        hooks.clear();
         synchronized (extraStates) {
             extraStates.clear();
         }
@@ -222,7 +231,6 @@ public class Main {
             closingPanels.clear();
         }
         anyExtraRowActive = false;
-        lastPanelWithExtraRow = null;
         try {
             System.clearProperty(PROP_ACTIVE);
         } catch (Throwable ignore) {
@@ -281,7 +289,7 @@ public class Main {
                 items.add("e:" + e);
             }
         }
-        cfgEnabled = true;
+        cfgEnabled = enabled;
         cfgExtraRow = extra;
         cfgShowStandard = showStd;
         cfgItems = items;
@@ -339,7 +347,7 @@ public class Main {
     private static HashSet<String> availableEmoticons(int account) {
         long now = System.currentTimeMillis();
         HashSet<String> cached = availableSetCache;
-        if (cached != null && now - availableSetCacheAt < LIST_TTL_MS) {
+        if (cached != null && availableSetCacheAccount == account && now - availableSetCacheAt < LIST_TTL_MS) {
             return cached;
         }
         HashSet<String> out = new HashSet<>();
@@ -356,6 +364,7 @@ public class Main {
         } catch (Throwable ignore) {
         }
         availableSetCache = out;
+        availableSetCacheAccount = account;
         availableSetCacheAt = now;
         return out;
     }
@@ -363,7 +372,7 @@ public class Main {
     private static List<String> standardEmojis(int account) {
         long now = System.currentTimeMillis();
         List<String> cached = stdEmojiCache;
-        if (cached != null && now - stdEmojiCacheAt < LIST_TTL_MS) {
+        if (cached != null && stdEmojiCacheAccount == account && now - stdEmojiCacheAt < LIST_TTL_MS) {
             return cached;
         }
         ArrayList<String> out = new ArrayList<>();
@@ -380,6 +389,7 @@ public class Main {
         } catch (Throwable ignore) {
         }
         stdEmojiCache = out;
+        stdEmojiCacheAccount = account;
         stdEmojiCacheAt = now;
         return out;
     }
@@ -535,9 +545,17 @@ public class Main {
             fHolderPressedBackup = holderViewClass.getDeclaredField("pressedBackupImageView");
             fHolderPressedBackup.setAccessible(true);
             if (visibleReactionClass != null) {
-                mSetReaction = holderViewClass.getMethod("-$$Nest$msetReaction", holderViewClass,
-                        visibleReactionClass, Integer.TYPE);
-                mSetReaction.setAccessible(true);
+                try {
+                    mSetReaction = holderViewClass.getDeclaredMethod("setReaction",
+                            visibleReactionClass, Integer.TYPE);
+                    mSetReaction.setAccessible(true);
+                    mSetReactionIsStatic = false;
+                } catch (Throwable t) {
+                    mSetReaction = holderViewClass.getMethod("-$$Nest$msetReaction", holderViewClass,
+                            visibleReactionClass, Integer.TYPE);
+                    mSetReaction.setAccessible(true);
+                    mSetReactionIsStatic = true;
+                }
             }
             try {
                 mPlay = holderViewClass.getMethod("play", Integer.TYPE);
@@ -564,6 +582,27 @@ public class Main {
             mShowCustomDialog.setAccessible(true);
         } catch (Throwable ignore) {
             mShowCustomDialog = null;
+        }
+        try {
+            mSetRecentReactions = SelectAnimatedEmojiDialog.class.getMethod("setRecentReactions", List.class);
+        } catch (Throwable ignore) {
+            mSetRecentReactions = null;
+        }
+        try {
+            mSetSelectedReactions = SelectAnimatedEmojiDialog.class.getMethod("setSelectedReactions", HashSet.class);
+        } catch (Throwable ignore) {
+            mSetSelectedReactions = null;
+        }
+    }
+
+    private static void invokeSetReaction(View holder, Object vr, int pos) throws Throwable {
+        if (mSetReaction == null || holder == null) {
+            return;
+        }
+        if (mSetReactionIsStatic) {
+            mSetReaction.invoke(null, holder, vr, Integer.valueOf(pos));
+        } else {
+            mSetReaction.invoke(holder, vr, Integer.valueOf(pos));
         }
     }
 
@@ -775,26 +814,24 @@ public class Main {
                                 if (isSkip && win != null) {
                                     return;
                                 }
-                                boolean target = isExtraRowTarget(rcl);
+                                ExtraRowState st = null;
+                                synchronized (extraStates) {
+                                    st = extraStates.get(rcl);
+                                }
+                                boolean target = st != null && st.keys != null;
                                 if (target) {
-                                    syncExtraRow(rcl);
-                                    View row2 = rcl.findViewWithTag("crr_row2");
+                                    syncExtraRow(rcl, st);
+                                    View row2 = st.row2;
                                     if (row2 != null && row2.getAlpha() != 1f) {
                                         row2.setAlpha(1f);
                                     }
-                                    View x8 = rcl.findViewWithTag("crr_x8");
+                                    View x8 = st.x8;
                                     if (x8 != null && x8.getAlpha() != 1f) {
                                         x8.setAlpha(1f);
                                     }
-                                }
-                                if (target) {
-                                    // keep the moved plus button visible in its cell
-                                    View row2 = rcl.findViewWithTag("crr_row2");
-                                    if (row2 instanceof ViewGroup) {
-                                        View plus2 = row2.findViewWithTag("crr_plus2");
-                                        if (plus2 != null && plus2.getVisibility() != View.VISIBLE) {
-                                            plus2.setVisibility(View.VISIBLE);
-                                        }
+                                    View plus2 = st.plus2;
+                                    if (plus2 != null && plus2.getVisibility() != View.VISIBLE) {
+                                        plus2.setVisibility(View.VISIBLE);
                                     }
                                 }
                             } catch (Throwable ignore) {
@@ -820,7 +857,11 @@ public class Main {
                                     return;
                                 }
                                 ReactionsContainerLayout rcl = (ReactionsContainerLayout) param.thisObject;
-                                if (!isExtraRowTarget(rcl)) {
+                                ExtraRowState st;
+                                synchronized (extraStates) {
+                                    st = extraStates.get(rcl);
+                                }
+                                if (st == null || st.keys == null) {
                                     return;
                                 }
                                 float progress = (Float) param.args[0];
@@ -830,12 +871,12 @@ public class Main {
                                 } else if (alpha > 1f) {
                                     alpha = 1f;
                                 }
-                                View row2 = rcl.findViewWithTag("crr_row2");
-                                if (row2 != null) {
+                                View row2 = st.row2;
+                                if (row2 != null && row2.getAlpha() != alpha) {
                                     row2.setAlpha(alpha);
                                 }
-                                View x8 = rcl.findViewWithTag("crr_x8");
-                                if (x8 != null) {
+                                View x8 = st.x8;
+                                if (x8 != null && x8.getAlpha() != alpha) {
                                     x8.setAlpha(alpha);
                                 }
                             } catch (Throwable ignore) {
@@ -904,7 +945,11 @@ public class Main {
                                     return;
                                 }
                                 ReactionsContainerLayout rcl = (ReactionsContainerLayout) fRcl.get(win);
-                                if (rcl == null || !isExtraRowTarget(rcl)) {
+                                ExtraRowState st;
+                                synchronized (extraStates) {
+                                    st = extraStates.get(rcl);
+                                }
+                                if (st == null || st.keys == null) {
                                     return;
                                 }
                                 float progress = fEnterProgress.getFloat(win);
@@ -919,8 +964,8 @@ public class Main {
                                 if (dRect == null) {
                                     return;
                                 }
-                                View row2 = rcl.findViewWithTag("crr_row2");
-                                View x8 = rcl.findViewWithTag("crr_x8");
+                                View row2 = st.row2;
+                                View x8 = st.x8;
                                 RectF rectBounds = (RectF) getField(fRectField, rcl);
                                 float rclLeft = rectBounds != null ? rectBounds.left : rcl.getPaddingLeft();
                                 float rclTop = rectBounds != null ? rectBounds.top : rcl.getPaddingTop();
@@ -931,7 +976,9 @@ public class Main {
                                 if (row2 != null && row2.getWidth() > 0 && row2.getHeight() > 0) {
                                     float x = dRect.left + (row2.getLeft() - rclLeft);
                                     float y = dRect.bottom - (rclBottom - row2.getTop());
-                                    row2.setAlpha(alpha);
+                                    if (row2.getAlpha() != alpha) {
+                                        row2.setAlpha(alpha);
+                                    }
                                     int sc2 = canvas.save();
                                     canvas.translate(x, y);
                                     row2.draw(canvas);
@@ -940,7 +987,9 @@ public class Main {
                                 if (x8 != null && x8.getWidth() > 0 && x8.getHeight() > 0) {
                                     float x8X = dRect.left + (x8.getLeft() - rclLeft);
                                     float x8Y = dRect.top + (x8.getTop() - rclTop);
-                                    x8.setAlpha(alpha);
+                                    if (x8.getAlpha() != alpha) {
+                                        x8.setAlpha(alpha);
+                                    }
                                     int sc2 = canvas.save();
                                     canvas.translate(x8X, x8Y);
                                     x8.draw(canvas);
@@ -1173,25 +1222,35 @@ public class Main {
                 }
                 return;
             }
-            ViewGroup prev = rcl.findViewWithTag("crr_row2") instanceof ViewGroup
-                    ? (ViewGroup) rcl.findViewWithTag("crr_row2") : null;
+            LinearLayout prev = st.row2;
+            if (prev == null) {
+                View found = rcl.findViewWithTag("crr_row2");
+                if (found instanceof LinearLayout) {
+                    prev = (LinearLayout) found;
+                    st.row2 = prev;
+                }
+            }
             if (prev != null && st.keys != null && !st.keys.equals(vrKeysOfRow(prev))) {
                 try {
                     rcl.removeView(prev);
                 } catch (Throwable ignore) {
                 }
-                View x8old = rcl.findViewWithTag("crr_x8");
+                st.row2 = null;
+                st.plus2 = null;
+                View x8old = st.x8 != null ? st.x8 : rcl.findViewWithTag("crr_x8");
                 if (x8old != null) {
                     try {
                         rcl.removeView(x8old);
                     } catch (Throwable ignore) {
                     }
                 }
+                st.x8 = null;
                 prev = null;
             }
             if (prev == null && cHolderView != null && mSetReaction != null) {
                 LinearLayout row2 = createRow2(rcl, items, cellW, btnH);
                 if (row2 != null) {
+                    st.row2 = row2;
                     rcl.addView(row2, new FrameLayout.LayoutParams(-2, btnH, Gravity.BOTTOM));
                     for (int i = 0; i < row2.getChildCount(); i++) {
                         View child = row2.getChildAt(i);
@@ -1240,13 +1299,13 @@ public class Main {
             } catch (Throwable ignore) {
             }
             restoreRow1(rcl);
-            reclipRow2(rcl);
-            View row2v = rcl.findViewWithTag("crr_row2");
-            if (row2v instanceof LinearLayout) {
-                movePlusToRow2(rcl, (LinearLayout) row2v, cellW, btnH);
+            reclipRow2(rcl, st);
+            LinearLayout row2v = st.row2;
+            if (row2v != null) {
+                movePlusToRow2(rcl, row2v, st, cellW, btnH);
             }
             if (vr8 != null) {
-                ensureX8(rcl, vr8, cellW, btnH);
+                ensureX8(rcl, st, vr8, cellW, btnH);
             }
             st.targetRclHeight = targetRclH;
             st.targetRvHeight = rowH;
@@ -1256,7 +1315,6 @@ public class Main {
             st.rvTop = rvTop;
             st.pending = false;
             anyExtraRowActive = true;
-            lastPanelWithExtraRow = rcl;
             hideNativeNext(rcl);
         } catch (Throwable t) {
             log("finishExtraRow: " + t);
@@ -1309,7 +1367,7 @@ public class Main {
             for (int i = 0; i < items.size(); i++) {
                 final Object vr = items.get(i);
                 View holder = (View) cHolderView.newInstance(rcl, ctx, Boolean.TRUE);
-                mSetReaction.invoke(null, holder, vr, Integer.valueOf(i + 8));
+                invokeSetReaction(holder, vr, i + 8);
                 hidePressedBackup(holder);
                 holder.setOnClickListener(new View.OnClickListener() {
                     @Override
@@ -1323,7 +1381,7 @@ public class Main {
                         }
                     }
                 });
-                row2.addView(holder, new FrameLayout.LayoutParams(cellW, btnH));
+                row2.addView(holder, new LinearLayout.LayoutParams(cellW, btnH));
             }
             return row2;
         } catch (Throwable t) {
@@ -1332,9 +1390,9 @@ public class Main {
         }
     }
 
-    private static void reclipRow2(ReactionsContainerLayout rcl) {
+    private static void reclipRow2(ReactionsContainerLayout rcl, ExtraRowState st) {
         try {
-            View row2 = rcl.findViewWithTag("crr_row2");
+            View row2 = st != null && st.row2 != null ? st.row2 : rcl.findViewWithTag("crr_row2");
             if (row2 == null) {
                 return;
             }
@@ -1384,13 +1442,16 @@ public class Main {
         return o instanceof View ? (View) o : null;
     }
 
-    private static void movePlusToRow2(ReactionsContainerLayout rcl, LinearLayout row2, int cellW, int btnH) {
+    private static void movePlusToRow2(ReactionsContainerLayout rcl, LinearLayout row2, ExtraRowState st, int cellW, int btnH) {
         try {
             if (row2 == null) {
                 return;
             }
-            View existingPlus = row2.findViewWithTag("crr_plus2");
-            if (existingPlus != null && existingPlus.getParent() == row2) {
+            View existingPlus = st != null && st.plus2 != null ? st.plus2 : row2.findViewWithTag("crr_plus2");
+            if (existingPlus != null && existingPlus.getParent() != null) {
+                if (st != null) {
+                    st.plus2 = existingPlus;
+                }
                 return;
             }
             Context ctx = rcl.getContext();
@@ -1430,8 +1491,11 @@ public class Main {
             FrameLayout plusCell = new FrameLayout(ctx);
             plusCell.setTag("crr_plus2_cell");
             plusCell.addView(plus2, new FrameLayout.LayoutParams(dia, dia, Gravity.CENTER));
-            row2.addView(plusCell, new FrameLayout.LayoutParams(cellW, btnH));
+            row2.addView(plusCell, new LinearLayout.LayoutParams(cellW, btnH));
             plus2.setVisibility(View.VISIBLE);
+            if (st != null) {
+                st.plus2 = plus2;
+            }
             bindPlusClick(plus2, rcl);
         } catch (Throwable t) {
             log("movePlus: " + t);
@@ -1461,16 +1525,17 @@ public class Main {
     }
 
     private static void ensureX8(final ReactionsContainerLayout rcl,
+                                 final ExtraRowState st,
                                  Object vr8,
                                  int cellW, int btnH) {
         try {
-            if (rcl.findViewWithTag("crr_x8") != null || cHolderView == null || mSetReaction == null) {
+            if ((st != null && st.x8 != null) || rcl.findViewWithTag("crr_x8") != null || cHolderView == null || mSetReaction == null) {
                 return;
             }
             Context ctx = rcl.getContext();
             final View x8 = (View) cHolderView.newInstance(rcl, ctx, Boolean.TRUE);
             x8.setTag("crr_x8");
-            mSetReaction.invoke(null, x8, vr8, Integer.valueOf(-1));
+            invokeSetReaction(x8, vr8, -1);
             hidePressedBackup(x8);
             x8.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -1485,11 +1550,14 @@ public class Main {
                 }
             });
             rcl.addView(x8, new FrameLayout.LayoutParams(cellW, btnH, Gravity.TOP | Gravity.LEFT));
+            if (st != null) {
+                st.x8 = x8;
+            }
             startHolderAnimation(x8, 210);
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    positionX8(rcl);
+                    positionX8(rcl, st);
                     startHolderAnimation(x8, 210);
                 }
             });
@@ -1498,9 +1566,9 @@ public class Main {
         }
     }
 
-    private static void positionX8(ReactionsContainerLayout rcl) {
+    private static void positionX8(ReactionsContainerLayout rcl, ExtraRowState st) {
         try {
-            View x8 = rcl.findViewWithTag("crr_x8");
+            View x8 = st != null ? st.x8 : rcl.findViewWithTag("crr_x8");
             if (x8 == null) {
                 return;
             }
@@ -1557,12 +1625,8 @@ public class Main {
         }
     }
 
-    private static void syncExtraRow(ReactionsContainerLayout rcl) {
+    private static void syncExtraRow(ReactionsContainerLayout rcl, ExtraRowState st) {
         try {
-            ExtraRowState st;
-            synchronized (extraStates) {
-                st = extraStates.get(rcl);
-            }
             if (st == null || st.pending || st.keys == null || st.btnHeight <= 0) {
                 return;
             }
@@ -1570,7 +1634,7 @@ public class Main {
             if (rv == null) {
                 return;
             }
-            View row2 = rcl.findViewWithTag("crr_row2");
+            View row2 = st.row2;
             if (row2 == null || row2.getWidth() <= 0 || row2.getHeight() <= 0) {
                 return;
             }
@@ -1590,7 +1654,7 @@ public class Main {
                 rvLp.height = st.targetRvHeight;
                 rv.setLayoutParams(rvLp);
             }
-            positionX8(rcl);
+            positionX8(rcl, st);
             hideNativeNext(rcl);
         } catch (Throwable ignore) {
         }
@@ -1598,7 +1662,7 @@ public class Main {
 
     private static void teardownExtraRow(ReactionsContainerLayout rcl, ExtraRowState st) {
         try {
-            View prev2 = rcl.findViewWithTag("crr_row2");
+            View prev2 = st.row2 != null ? st.row2 : rcl.findViewWithTag("crr_row2");
             if (prev2 != null) {
                 try {
                     View x = rcl.nextRecentReaction;
@@ -1623,12 +1687,15 @@ public class Main {
                 }
             }
             try {
-                View x8 = rcl.findViewWithTag("crr_x8");
+                View x8 = st.x8 != null ? st.x8 : rcl.findViewWithTag("crr_x8");
                 if (x8 != null) {
                     rcl.removeView(x8);
                 }
             } catch (Throwable ignore) {
             }
+            st.row2 = null;
+            st.x8 = null;
+            st.plus2 = null;
             // return "+" to its native container
             try {
                 Object crcO = getField(fCustomContainer, rcl);
@@ -1866,7 +1933,7 @@ public class Main {
                     AndroidUtilities.dp(8), AndroidUtilities.dp(2));
             countBadge.setTextColor(0xFFFFFFFF);
             countBadge.setBackground(Theme.createRoundRectDrawable(
-                    Theme.getColor(Theme.key_featuredStickers_buttonText), AndroidUtilities.dp(10)));
+                    Theme.getColor(Theme.key_featuredStickers_addButton), AndroidUtilities.dp(10)));
 
             headerRow.addView(titleView);
             headerRow.addView(new View(context), new LinearLayout.LayoutParams(0, 1, 1f));
@@ -1954,11 +2021,12 @@ public class Main {
             bottomWrap.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
             bottomWrap.setPadding(0, 0, 0, AndroidUtilities.navigationBarHeight);
 
-            emojiDialog = new SelectAnimatedEmojiDialog(
-                    this, context, false, null, 6,
-                    false, getResourceProvider(), 16,
-                    Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, getResourceProvider())) {
-            };
+            emojiDialog = createPickerEmojiDialog(
+                    this, context, getResourceProvider(),
+                    Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, getResourceProvider()));
+            if (emojiDialog == null) {
+                return fragmentView = root;
+            }
             installPickerHooks();
             emojiDialog.setDrawBackground(false);
             emojiDialog.setAnimationsEnabled(false);
@@ -1985,9 +2053,12 @@ public class Main {
                 }
             }
             try {
-                SelectAnimatedEmojiDialog.class
-                        .getMethod("setRecentReactions", List.class)
-                        .invoke(emojiDialog, recents);
+                Method m = mSetRecentReactions;
+                if (m == null) {
+                    m = SelectAnimatedEmojiDialog.class.getMethod("setRecentReactions", List.class);
+                    mSetRecentReactions = m;
+                }
+                m.invoke(emojiDialog, recents);
             } catch (Throwable ignore) {
             }
 
@@ -2164,120 +2235,230 @@ public class Main {
             }
         }
 
-        private void installPickerHooks() {
-            try {
-                Method[] methods = SelectAnimatedEmojiDialog.class.getDeclaredMethods();
-                for (int i = 0; i < methods.length; i++) {
-                    Method m = methods[i];
-                    if (Modifier.isAbstract(m.getModifiers())) {
-                        continue;
-                    }
-                    String name = m.getName();
-                    if ("onReactionClick".equals(name)) {
-                        try {
-                            m.setAccessible(true);
-                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                @Override
-                                public void beforeHookedMethod(MethodHookParam param) {
-                                    if (param.thisObject != emojiDialog) {
-                                        return;
-                                    }
-                                    param.setResult(null);
-                                    Object reaction = param.args != null && param.args.length > 1 ? param.args[1] : null;
-                                    if (reaction == null || vrIsStar(reaction)) {
-                                        return;
-                                    }
-                                    long docId = vrDocumentId(reaction);
-                                    String emojicon = vrEmojicon(reaction);
-                                    String key;
-                                    if (docId != 0) {
-                                        key = "doc:" + docId;
-                                    } else if (emojicon != null) {
-                                        key = normalizeItem("e:" + emojicon);
+        private SelectAnimatedEmojiDialog createPickerEmojiDialog(
+                BaseFragment fragment, Context context, Theme.ResourcesProvider rp, int accentColor) {
+            String[] hosts = new String[]{
+                    "com.exteragram.messenger.drawer.DrawerContainer",
+                    "org.telegram.ui.ReactionsDoubleTapManageActivity",
+                    "org.telegram.ui.ChannelColorActivity",
+                    "org.telegram.ui.PremiumPreviewFragment"
+            };
+            ClassLoader cl = SelectAnimatedEmojiDialog.class.getClassLoader();
+            for (int h = 0; h < hosts.length; h++) {
+                for (int idx = 1; idx <= 12; idx++) {
+                    try {
+                        Class<?> c = Class.forName(hosts[h] + "$" + idx, false, cl);
+                        if (!SelectAnimatedEmojiDialog.class.isAssignableFrom(c)
+                                || Modifier.isAbstract(c.getModifiers())) {
+                            continue;
+                        }
+                        boolean unsafeOverride = false;
+                        Method[] dm = c.getDeclaredMethods();
+                        for (int m = 0; m < dm.length; m++) {
+                            String mn = dm[m].getName();
+                            if ("onLayout".equals(mn) || "getDialogId".equals(mn)
+                                    || "getScrimDrawableTranslationY".equals(mn)
+                                    || "willApplyEmoji".equals(mn)) {
+                                unsafeOverride = true;
+                                break;
+                            }
+                        }
+                        if (unsafeOverride) {
+                            continue;
+                        }
+                        Constructor<?>[] ctors = c.getDeclaredConstructors();
+                        for (int k = 0; k < ctors.length; k++) {
+                            Constructor<?> ctor = ctors[k];
+                            Class<?>[] pt = ctor.getParameterTypes();
+                            if (pt.length < 7
+                                    || !BaseFragment.class.isAssignableFrom(pt[1])
+                                    || !Context.class.isAssignableFrom(pt[2])
+                                    || pt[3] != Boolean.TYPE
+                                    || pt[4] != Integer.class
+                                    || pt[5] != Integer.TYPE) {
+                                continue;
+                            }
+                            Object[] args = new Object[pt.length];
+                            args[0] = null;
+                            args[1] = fragment;
+                            args[2] = context;
+                            args[3] = Boolean.FALSE;
+                            args[4] = null;
+                            args[5] = Integer.valueOf(6);
+                            int extraInts = 0;
+                            for (int a = 6; a < pt.length; a++) {
+                                Class<?> t = pt[a];
+                                if (t == Boolean.TYPE) {
+                                    args[a] = Boolean.FALSE;
+                                } else if (Theme.ResourcesProvider.class.isAssignableFrom(t)) {
+                                    args[a] = rp;
+                                } else if (t == Integer.TYPE) {
+                                    if (extraInts == 0) {
+                                        args[a] = Integer.valueOf(16);
                                     } else {
-                                        return;
+                                        args[a] = Integer.valueOf(currentAccount);
                                     }
-                                    toggleEmoji(key);
+                                    extraInts++;
+                                } else if (t == Long.TYPE) {
+                                    args[a] = Long.valueOf(0L);
+                                } else if (t == Float.TYPE) {
+                                    args[a] = Float.valueOf(0f);
+                                } else {
+                                    args[a] = null;
                                 }
-                            }));
-                        } catch (Throwable t) {
-                            log("installPickerHooks onReactionClick: " + t);
+                            }
+                            ctor.setAccessible(true);
+                            Object inst = ctor.newInstance(args);
+                            if (inst instanceof SelectAnimatedEmojiDialog) {
+                                return (SelectAnimatedEmojiDialog) inst;
+                            }
                         }
-                    } else if ("onStickerClick".equals(name)) {
-                        try {
-                            m.setAccessible(true);
-                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                @Override
-                                public void beforeHookedMethod(MethodHookParam param) {
-                                    if (param.thisObject != emojiDialog) {
-                                        return;
-                                    }
-                                    param.setResult(null);
-                                    TLRPC.Document doc = param.args != null && param.args.length > 1
-                                            && param.args[1] instanceof TLRPC.Document
-                                            ? (TLRPC.Document) param.args[1] : null;
-                                    if (doc != null && doc.id != 0) {
-                                        toggleEmoji("doc:" + doc.id);
-                                    }
-                                }
-                            }));
-                        } catch (Throwable t) {
-                            log("installPickerHooks onStickerClick: " + t);
-                        }
-                    } else if ("onEmojiClick".equals(name)) {
-                        try {
-                            m.setAccessible(true);
-                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                @Override
-                                public void beforeHookedMethod(MethodHookParam param) {
-                                    if (param.thisObject != emojiDialog) {
-                                        return;
-                                    }
-                                    param.setResult(null);
-                                    AnimatedEmojiSpan span = param.args != null && param.args.length > 1
-                                            && param.args[1] instanceof AnimatedEmojiSpan
-                                            ? (AnimatedEmojiSpan) param.args[1] : null;
-                                    if (span != null) {
-                                        long docId = span.getDocumentId();
-                                        if (docId == 0 && span.document != null) {
-                                            docId = span.document.id;
-                                        }
-                                        if (docId != 0) {
-                                            toggleEmoji("doc:" + docId);
-                                        }
-                                    }
-                                }
-                            }));
-                        } catch (Throwable t) {
-                            log("installPickerHooks onEmojiClick: " + t);
-                        }
-                    } else if ("onEmojiSelected".equals(name)) {
-                        final int argc = m.getParameterTypes().length;
-                        try {
-                            m.setAccessible(true);
-                            pickerHooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                @Override
-                                public void beforeHookedMethod(MethodHookParam param) {
-                                    if (param.thisObject != emojiDialog) {
-                                        return;
-                                    }
-                                    param.setResult(null);
-                                    Long documentId = param.args != null && param.args.length > 1 && param.args[1] instanceof Long
-                                            ? (Long) param.args[1] : null;
-                                    String emoticon = argc >= 6 && param.args != null && param.args.length > 5 && param.args[5] instanceof String
-                                            ? (String) param.args[5] : null;
-                                    if (documentId != null && documentId != 0) {
-                                        toggleEmoji("doc:" + documentId);
-                                    } else if (emoticon != null) {
-                                        toggleEmoji(normalizeItem("e:" + emoticon));
-                                    }
-                                }
-                            }));
-                        } catch (Throwable t) {
-                            log("installPickerHooks onEmojiSelected: " + t);
-                        }
+                    } catch (Throwable ignore) {
                     }
                 }
+            }
+            return null;
+        }
+
+        private void registerPickerHook(XC_MethodHook.Unhook u) {
+            if (u == null) {
+                return;
+            }
+            pickerHooks.add(u);
+            synchronized (hooks) {
+                hooks.add(u);
+            }
+        }
+
+        private void hookPickerMethodsOn(Class<?> cls, HashSet<Method> hooked) {
+            if (cls == null) {
+                return;
+            }
+            Method[] methods = cls.getDeclaredMethods();
+            for (int i = 0; i < methods.length; i++) {
+                Method m = methods[i];
+                if (Modifier.isAbstract(m.getModifiers()) || !hooked.add(m)) {
+                    continue;
+                }
+                String name = m.getName();
+                if ("onReactionClick".equals(name)) {
+                    try {
+                        m.setAccessible(true);
+                        registerPickerHook(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            public void beforeHookedMethod(MethodHookParam param) {
+                                if (param.thisObject != emojiDialog) {
+                                    return;
+                                }
+                                param.setResult(null);
+                                Object reaction = param.args != null && param.args.length > 1 ? param.args[1] : null;
+                                if (reaction == null || vrIsStar(reaction)) {
+                                    return;
+                                }
+                                long docId = vrDocumentId(reaction);
+                                String emojicon = vrEmojicon(reaction);
+                                String key;
+                                if (docId != 0) {
+                                    key = "doc:" + docId;
+                                } else if (emojicon != null) {
+                                    key = normalizeItem("e:" + emojicon);
+                                } else {
+                                    return;
+                                }
+                                toggleEmoji(key);
+                            }
+                        }));
+                    } catch (Throwable t) {
+                        log("installPickerHooks onReactionClick: " + t);
+                    }
+                } else if ("onStickerClick".equals(name)) {
+                    try {
+                        m.setAccessible(true);
+                        registerPickerHook(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            public void beforeHookedMethod(MethodHookParam param) {
+                                if (param.thisObject != emojiDialog) {
+                                    return;
+                                }
+                                param.setResult(null);
+                                TLRPC.Document doc = param.args != null && param.args.length > 1
+                                        && param.args[1] instanceof TLRPC.Document
+                                        ? (TLRPC.Document) param.args[1] : null;
+                                if (doc != null && doc.id != 0) {
+                                    toggleEmoji("doc:" + doc.id);
+                                }
+                            }
+                        }));
+                    } catch (Throwable t) {
+                        log("installPickerHooks onStickerClick: " + t);
+                    }
+                } else if ("onEmojiClick".equals(name)) {
+                    try {
+                        m.setAccessible(true);
+                        registerPickerHook(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            public void beforeHookedMethod(MethodHookParam param) {
+                                if (param.thisObject != emojiDialog) {
+                                    return;
+                                }
+                                param.setResult(null);
+                                AnimatedEmojiSpan span = param.args != null && param.args.length > 1
+                                        && param.args[1] instanceof AnimatedEmojiSpan
+                                        ? (AnimatedEmojiSpan) param.args[1] : null;
+                                if (span != null) {
+                                    long docId = span.getDocumentId();
+                                    if (docId == 0 && span.document != null) {
+                                        docId = span.document.id;
+                                    }
+                                    if (docId != 0) {
+                                        toggleEmoji("doc:" + docId);
+                                    }
+                                }
+                            }
+                        }));
+                    } catch (Throwable t) {
+                        log("installPickerHooks onEmojiClick: " + t);
+                    }
+                } else if ("onEmojiSelected".equals(name)) {
+                    final int argc = m.getParameterTypes().length;
+                    try {
+                        m.setAccessible(true);
+                        registerPickerHook(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            public void beforeHookedMethod(MethodHookParam param) {
+                                if (param.thisObject != emojiDialog) {
+                                    return;
+                                }
+                                param.setResult(null);
+                                Long documentId = param.args != null && param.args.length > 1 && param.args[1] instanceof Long
+                                        ? (Long) param.args[1] : null;
+                                TLRPC.Document doc = param.args != null && param.args.length > 2 && param.args[2] instanceof TLRPC.Document
+                                        ? (TLRPC.Document) param.args[2] : null;
+                                String emoticon = argc >= 6 && param.args != null && param.args.length > 5 && param.args[5] instanceof String
+                                        ? (String) param.args[5] : null;
+                                if (documentId != null && documentId != 0) {
+                                    toggleEmoji("doc:" + documentId);
+                                } else if (doc != null && doc.id != 0) {
+                                    toggleEmoji("doc:" + doc.id);
+                                } else if (emoticon != null) {
+                                    toggleEmoji(normalizeItem("e:" + emoticon));
+                                }
+                            }
+                        }));
+                    } catch (Throwable t) {
+                        log("installPickerHooks onEmojiSelected: " + t);
+                    }
+                }
+            }
+        }
+
+        private void installPickerHooks() {
+            try {
+                HashSet<Method> hooked = new HashSet<>();
+                if (emojiDialog != null && emojiDialog.getClass() != SelectAnimatedEmojiDialog.class) {
+                    hookPickerMethodsOn(emojiDialog.getClass(), hooked);
+                }
+                hookPickerMethodsOn(SelectAnimatedEmojiDialog.class, hooked);
             } catch (Throwable t) {
                 log("installPickerHooks: " + t);
             }
@@ -2286,9 +2467,13 @@ public class Main {
         @Override
         public void onFragmentDestroy() {
             for (int i = 0; i < pickerHooks.size(); i++) {
+                XC_MethodHook.Unhook u = pickerHooks.get(i);
                 try {
-                    pickerHooks.get(i).unhook();
+                    u.unhook();
                 } catch (Throwable ignore) {
+                }
+                synchronized (hooks) {
+                    hooks.remove(u);
                 }
             }
             pickerHooks.clear();
@@ -2315,9 +2500,12 @@ public class Main {
             }
         }
         try {
-            SelectAnimatedEmojiDialog.class
-                    .getMethod("setSelectedReactions", HashSet.class)
-                    .invoke(dialog, set);
+            Method m = mSetSelectedReactions;
+            if (m == null) {
+                m = SelectAnimatedEmojiDialog.class.getMethod("setSelectedReactions", HashSet.class);
+                mSetSelectedReactions = m;
+            }
+            m.invoke(dialog, set);
             dialog.notifyDataSetChanged();
         } catch (Throwable ignore) {
         }
