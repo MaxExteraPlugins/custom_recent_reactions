@@ -2,22 +2,30 @@ package com.exteraplugins.custom_recent_reactions;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.core.graphics.ColorUtils;
@@ -34,6 +42,7 @@ import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
+import org.telegram.ui.ActionBar.BackDrawable;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
@@ -1775,7 +1784,154 @@ public class Main {
     }
 
     // ==================================================================
-    // picker (native TG-channel style BaseFragment + CustomReactionEditText)
+    // Material Design 3 (M3 / Material You) Semantic Color Tokens
+    // Supports Android 12+ Dynamic Color with tonal M3 fallback
+    // ==================================================================
+
+    public static class M3Palette {
+        public final boolean dark;
+        public final int surface;
+        public final int surfaceContainerLow;
+        public final int surfaceContainer;
+        public final int surfaceContainerHigh;
+        public final int surfaceContainerHighest;
+
+        public final int primary;
+        public final int onPrimary;
+        public final int primaryContainer;
+        public final int onPrimaryContainer;
+
+        public final int secondaryContainer;
+        public final int onSecondaryContainer;
+
+        public final int onSurface;
+        public final int onSurfaceVariant;
+        public final int outline;
+        public final int outlineVariant;
+
+        private static int getSysColor(Context ctx, String name, int fallback) {
+            if (ctx != null && Build.VERSION.SDK_INT >= 31) {
+                try {
+                    int id = ctx.getResources().getIdentifier(name, "color", "android");
+                    if (id != 0) {
+                        return ctx.getColor(id);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return fallback;
+        }
+
+        private static int blend(int color1, int color2, float ratio) {
+            float inv = 1.0f - ratio;
+            int r = (int) (Color.red(color1) * inv + Color.red(color2) * ratio);
+            int g = (int) (Color.green(color1) * inv + Color.green(color2) * ratio);
+            int b = (int) (Color.blue(color1) * inv + Color.blue(color2) * ratio);
+            return Color.rgb(
+                    Math.min(255, Math.max(0, r)),
+                    Math.min(255, Math.max(0, g)),
+                    Math.min(255, Math.max(0, b))
+            );
+        }
+
+        public static M3Palette resolve(Context ctx) {
+            boolean isDark = Theme.isCurrentThemeDark();
+            return new M3Palette(ctx, isDark);
+        }
+
+        private M3Palette(Context ctx, boolean isDark) {
+            this.dark = isDark;
+            if (isDark) {
+                int n900 = getSysColor(ctx, "system_neutral1_900", 0xFF191C20);
+                int n800 = getSysColor(ctx, "system_neutral1_800", 0xFF2E3135);
+                int n1000 = getSysColor(ctx, "system_neutral1_1000", 0xFF0C0E12);
+                int n100 = getSysColor(ctx, "system_neutral1_100", 0xFFE2E2E9);
+                int nv200 = getSysColor(ctx, "system_neutral2_200", 0xFFC4C6D0);
+                int nv400 = getSysColor(ctx, "system_neutral2_400", 0xFF8E9099);
+                int nv700 = getSysColor(ctx, "system_neutral2_700", 0xFF44474F);
+
+                this.surface = blend(n900, n1000, 0.55f);
+                this.surfaceContainerLow = blend(n900, n1000, 0.25f);
+                this.surfaceContainer = n900;
+                this.surfaceContainerHigh = blend(n900, n800, 0.45f);
+                this.surfaceContainerHighest = blend(n900, n800, 0.85f);
+
+                this.primary = getSysColor(ctx, "system_accent1_200", 0xFFB0C6FF);
+                this.onPrimary = getSysColor(ctx, "system_accent1_800", 0xFF002D6E);
+                this.primaryContainer = getSysColor(ctx, "system_accent1_700", 0xFF28437F);
+                this.onPrimaryContainer = getSysColor(ctx, "system_accent1_100", 0xFFD9E2FF);
+
+                this.secondaryContainer = getSysColor(ctx, "system_accent2_700", 0xFF3E4759);
+                this.onSecondaryContainer = getSysColor(ctx, "system_accent2_100", 0xFFDAE2F9);
+
+                this.onSurface = n100;
+                this.onSurfaceVariant = nv200;
+                this.outline = nv400;
+                this.outlineVariant = nv700;
+            } else {
+                int n10 = getSysColor(ctx, "system_neutral1_10", 0xFFFBFBFF);
+                int n50 = getSysColor(ctx, "system_neutral1_50", 0xFFF0F1F8);
+                int n100 = getSysColor(ctx, "system_neutral1_100", 0xFFE3E5EE);
+                int n900 = getSysColor(ctx, "system_neutral1_900", 0xFF1A1B20);
+                int nv700 = getSysColor(ctx, "system_neutral2_700", 0xFF45464F);
+                int nv500 = getSysColor(ctx, "system_neutral2_500", 0xFF757780);
+                int nv200 = getSysColor(ctx, "system_neutral2_200", 0xFFC5C6D0);
+
+                this.surface = blend(n10, n50, 0.25f);
+                this.surfaceContainerLow = blend(n10, n50, 0.55f);
+                this.surfaceContainer = n50;
+                this.surfaceContainerHigh = blend(n50, n100, 0.50f);
+                this.surfaceContainerHighest = n100;
+
+                this.primary = getSysColor(ctx, "system_accent1_600", 0xFF3E5AA9);
+                this.onPrimary = 0xFFFFFFFF;
+                this.primaryContainer = getSysColor(ctx, "system_accent1_100", 0xFFD9E2FF);
+                this.onPrimaryContainer = getSysColor(ctx, "system_accent1_900", 0xFF001945);
+
+                this.secondaryContainer = getSysColor(ctx, "system_accent2_100", 0xFFDAE2F9);
+                this.onSecondaryContainer = getSysColor(ctx, "system_accent2_900", 0xFF131C2B);
+
+                this.onSurface = n900;
+                this.onSurfaceVariant = nv700;
+                this.outline = nv500;
+                this.outlineVariant = nv200;
+            }
+        }
+    }
+
+    public static Drawable createM3Ripple(int bgColor, int rippleColor, float topRadiusDp, float bottomRadiusDp, int strokeColor) {
+        float tR = AndroidUtilities.dp(topRadiusDp);
+        float bR = AndroidUtilities.dp(bottomRadiusDp);
+        float[] radii = new float[]{tR, tR, tR, tR, bR, bR, bR, bR};
+
+        GradientDrawable content = new GradientDrawable();
+        content.setColor(bgColor);
+        content.setCornerRadii(radii);
+        if (strokeColor != 0) {
+            content.setStroke(AndroidUtilities.dp(1), strokeColor);
+        }
+
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        mask.setCornerRadii(radii);
+
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
+    }
+
+    public static GradientDrawable createM3Shape(int bgColor, float topRadiusDp, float bottomRadiusDp, int strokeColor) {
+        float tR = AndroidUtilities.dp(topRadiusDp);
+        float bR = AndroidUtilities.dp(bottomRadiusDp);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bgColor);
+        gd.setCornerRadii(new float[]{tR, tR, tR, tR, bR, bR, bR, bR});
+        if (strokeColor != 0) {
+            gd.setStroke(AndroidUtilities.dp(1), strokeColor);
+        }
+        return gd;
+    }
+
+    // ==================================================================
+    // picker (Material Design 3 BaseFragment + CustomReactionEditText)
     // ==================================================================
 
     public static void pyShowPicker(Object contextObj) {
@@ -1809,6 +1965,8 @@ public class Main {
         private SelectAnimatedEmojiDialog emojiDialog;
         private BackSpaceButtonView backspaceView;
         private FrameLayout bottomWrap;
+        private ScrollView topScroll;
+        private LinearLayout topContainer;
         private TextView countBadge;
         private final ArrayList<String> selected = new ArrayList<>();
         private final ArrayList<Integer> itemCharOffsets = new ArrayList<>();
@@ -1858,61 +2016,115 @@ public class Main {
         public void onInsets(int left, int top, int right, int bottom) {
             if (bottomWrap != null) {
                 bottomWrap.setPadding(left, 0, right, bottom);
+            } else if (topContainer != null) {
+                topContainer.setPadding(
+                        AndroidUtilities.dp(16) + left,
+                        AndroidUtilities.dp(12),
+                        AndroidUtilities.dp(16) + right,
+                        AndroidUtilities.dp(16) + bottom
+                );
             }
+        }
+
+        private void styleActionBarM3(M3Palette pal) {
+            if (actionBar == null) {
+                return;
+            }
+            actionBar.setBackgroundColor(pal.surface);
+            actionBar.setTitleColor(pal.onSurface);
+            try {
+                actionBar.setSubtitleColor(pal.onSurfaceVariant);
+            } catch (Throwable ignore) {
+            }
+            actionBar.setItemsColor(pal.onSurface, false);
+            actionBar.setItemsBackgroundColor(pal.surfaceContainerHigh, false);
+            actionBar.setCastShadows(false);
+        }
+
+        private TextView createM3PillButton(Context context, String label, int bgColor, int fgColor, int strokeColor) {
+            TextView btn = new TextView(context);
+            btn.setText(label);
+            btn.setAllCaps(false);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setTextColor(fgColor);
+            btn.setGravity(Gravity.CENTER);
+            btn.setSingleLine(true);
+            btn.setEllipsize(TextUtils.TruncateAt.END);
+            int rippleColor = (fgColor & 0x00FFFFFF) | 0x26000000;
+            btn.setBackground(createM3Ripple(bgColor, rippleColor, 999, 999, strokeColor));
+            btn.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(8),
+                    AndroidUtilities.dp(14), AndroidUtilities.dp(8));
+            btn.setClickable(true);
+            btn.setFocusable(true);
+            return btn;
         }
 
         @Override
         public View createView(Context context) {
-            actionBar.setBackButtonImage(org.telegram.messenger.R.drawable.ic_ab_back);
+            final M3Palette pal = M3Palette.resolve(context);
+
+            actionBar.setBackButtonDrawable(new BackDrawable(false));
             actionBar.setTitle(loc("Pick reactions", "Выбор реакций"));
+            styleActionBarM3(pal);
             updateSubtitle();
 
             ActionBarMenu menu = actionBar.createMenu();
             menu.addItem(1, org.telegram.messenger.R.drawable.ic_ab_done);
-            menu.addItem(2, loc("Reset", "Сброс"));
 
             actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
                 @Override
                 public void onItemClick(int id) {
+                    if (actionBar != null) {
+                        actionBar.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    }
                     if (id == -1 || id == 1) {
                         saveAndExit();
-                    } else if (id == 2) {
-                        selected.clear();
-                        for (String e : DEFAULT_EMOJI) {
-                            selected.add("e:" + e);
-                        }
-                        cursorIndex = selected.size();
-                        changed = true;
-                        updateUi();
                     }
                 }
             });
 
             FrameLayout root = new FrameLayout(context);
-            root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+            root.setBackgroundColor(pal.surface);
 
             LinearLayout content = new LinearLayout(context);
             content.setOrientation(LinearLayout.VERTICAL);
             root.addView(content, LayoutHelper.createFrame(-1, -1));
 
-            // ---- Top scrollable area with native CustomReactionEditText ----
-            android.widget.ScrollView topScroll = new android.widget.ScrollView(context);
+            int navBottom = 0;
+            try {
+                navBottom = AndroidUtilities.navigationBarHeight;
+            } catch (Throwable ignore) {
+            }
+
+            // ---- Top scrollable M3 surface with tonal cards ----
+            topScroll = new ScrollView(context);
             topScroll.setFillViewport(true);
-            LinearLayout topContainer = new LinearLayout(context);
+            topScroll.setClipToPadding(false);
+            topScroll.setVerticalScrollBarEnabled(false);
+            topScroll.setBackgroundColor(pal.surface);
+
+            topContainer = new LinearLayout(context);
             topContainer.setOrientation(LinearLayout.VERTICAL);
+            topContainer.setClipToPadding(false);
+            topContainer.setPadding(
+                    AndroidUtilities.dp(16),
+                    AndroidUtilities.dp(10),
+                    AndroidUtilities.dp(16),
+                    AndroidUtilities.dp(14)
+            );
             topScroll.addView(topContainer, new FrameLayout.LayoutParams(-1, -2));
 
+            // 1. Primary M3 Tonal Card (top segment: 24dp top, 6dp bottom)
             LinearLayout card = new LinearLayout(context);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(Theme.createRoundRectDrawable(
-                    Theme.getColor(Theme.key_windowBackgroundWhite), AndroidUtilities.dp(16)));
-            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            cardLp.setMargins(AndroidUtilities.dp(12), AndroidUtilities.dp(12),
-                    AndroidUtilities.dp(12), AndroidUtilities.dp(8));
-            card.setLayoutParams(cardLp);
-            card.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(12),
-                    AndroidUtilities.dp(14), AndroidUtilities.dp(12));
+            card.setBackground(createM3Shape(pal.surfaceContainer, 24, 6, 0));
+            card.setPadding(
+                    AndroidUtilities.dp(16),
+                    AndroidUtilities.dp(16),
+                    AndroidUtilities.dp(16),
+                    AndroidUtilities.dp(14)
+            );
 
             LinearLayout headerRow = new LinearLayout(context);
             headerRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1920,30 +2132,36 @@ public class Main {
 
             TextView titleView = new TextView(context);
             titleView.setText(loc("Selected reactions", "Выбранные реакции"));
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
             titleView.setTypeface(Typeface.DEFAULT_BOLD);
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            titleView.setTextColor(pal.onSurface);
 
             countBadge = new TextView(context);
-            countBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            countBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
             countBadge.setTypeface(Typeface.DEFAULT_BOLD);
             countBadge.setGravity(Gravity.CENTER);
-            countBadge.setMinWidth(AndroidUtilities.dp(28));
-            countBadge.setPadding(AndroidUtilities.dp(8), AndroidUtilities.dp(2),
-                    AndroidUtilities.dp(8), AndroidUtilities.dp(2));
-            countBadge.setTextColor(0xFFFFFFFF);
-            countBadge.setBackground(Theme.createRoundRectDrawable(
-                    Theme.getColor(Theme.key_featuredStickers_addButton), AndroidUtilities.dp(10)));
+            countBadge.setMinWidth(AndroidUtilities.dp(32));
+            countBadge.setPadding(
+                    AndroidUtilities.dp(10), AndroidUtilities.dp(4),
+                    AndroidUtilities.dp(10), AndroidUtilities.dp(4)
+            );
+            countBadge.setTextColor(pal.onPrimaryContainer);
+            countBadge.setBackground(createM3Shape(pal.primaryContainer, 999, 999, 0));
 
-            headerRow.addView(titleView);
-            headerRow.addView(new View(context), new LinearLayout.LayoutParams(0, 1, 1f));
-            headerRow.addView(countBadge);
-            card.addView(headerRow, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            headerRow.addView(titleView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            headerRow.addView(countBadge, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            card.addView(headerRow, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 12));
 
+            // M3 Outlined Input Field Container (12dp radius, 1dp outlineVariant)
             LinearLayout editRow = new LinearLayout(context);
             editRow.setOrientation(LinearLayout.HORIZONTAL);
             editRow.setGravity(Gravity.CENTER_VERTICAL);
+            editRow.setBackground(createM3Shape(pal.surfaceContainerLow, 12, 12, pal.outlineVariant));
+            editRow.setPadding(
+                    AndroidUtilities.dp(12), AndroidUtilities.dp(4),
+                    AndroidUtilities.dp(8), AndroidUtilities.dp(4)
+            );
 
             editText = new CustomReactionEditText(context, getResourceProvider(), 200) {
                 @Override
@@ -1961,24 +2179,29 @@ public class Main {
             editText.setShowSoftInputOnFocus(false);
             editText.setCursorVisible(true);
             editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22);
-            editText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-            editText.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            editText.setTextColor(pal.onSurface);
+            editText.setHintTextColor(pal.onSurfaceVariant);
             editText.setGravity(Gravity.TOP | Gravity.LEFT);
             editText.setMinLines(1);
             editText.setBackground(null);
             editText.setIncludeFontPadding(true);
             editText.setMaxLines(20);
-            editText.setPadding(AndroidUtilities.dp(4), AndroidUtilities.dp(8),
+            editText.setPadding(AndroidUtilities.dp(2), AndroidUtilities.dp(8),
                     AndroidUtilities.dp(4), AndroidUtilities.dp(8));
             editRow.addView(editText, new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             backspaceView = new BackSpaceButtonView(context, getResourceProvider());
+            int bsRipple = (pal.onSurface & 0x00FFFFFF) | 0x1F000000;
+            backspaceView.setBackground(createM3Ripple(pal.surfaceContainerHigh, bsRipple, 999, 999, 0));
             backspaceView.setOnBackspace(new Utilities.Callback<Boolean>() {
                 @Override
                 public void run(Boolean fast) {
                     if (selected.isEmpty()) {
                         return;
+                    }
+                    if (backspaceView != null) {
+                        backspaceView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     }
                     if (cursorIndex > 0) {
                         selected.remove(cursorIndex - 1);
@@ -1992,46 +2215,149 @@ public class Main {
                 }
             });
             LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
-                    AndroidUtilities.dp(42), AndroidUtilities.dp(42));
-            bsLp.leftMargin = AndroidUtilities.dp(6);
+                    AndroidUtilities.dp(38), AndroidUtilities.dp(38));
+            bsLp.leftMargin = AndroidUtilities.dp(8);
             editRow.addView(backspaceView, bsLp);
 
-            card.addView(editRow, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            card.addView(editRow, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 12));
 
-            topContainer.addView(card);
+            // M3 Capsule Pill Action Row: Reset / Clear / Save
+            LinearLayout actionsRow = new LinearLayout(context);
+            actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+            actionsRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView resetBtn = createM3PillButton(
+                    context,
+                    loc("Reset", "Сбросить"),
+                    pal.secondaryContainer,
+                    pal.onSecondaryContainer,
+                    0
+            );
+            resetBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    selected.clear();
+                    for (String e : DEFAULT_EMOJI) {
+                        selected.add("e:" + e);
+                    }
+                    cursorIndex = selected.size();
+                    changed = true;
+                    updateUi();
+                }
+            });
+
+            TextView clearBtn = createM3PillButton(
+                    context,
+                    loc("Clear", "Очистить"),
+                    0,
+                    pal.onSurfaceVariant,
+                    pal.outlineVariant
+            );
+            clearBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    if (!selected.isEmpty()) {
+                        selected.clear();
+                        cursorIndex = 0;
+                        changed = true;
+                        updateUi();
+                    }
+                }
+            });
+
+            TextView saveBtn = createM3PillButton(
+                    context,
+                    loc("Done", "Готово"),
+                    pal.primary,
+                    pal.onPrimary,
+                    0
+            );
+            saveBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    saveAndExit();
+                }
+            });
+
+            LinearLayout.LayoutParams pillLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pillLp1.rightMargin = AndroidUtilities.dp(8);
+            actionsRow.addView(resetBtn, pillLp1);
+
+            LinearLayout.LayoutParams pillLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pillLp2.rightMargin = AndroidUtilities.dp(8);
+            actionsRow.addView(clearBtn, pillLp2);
+
+            LinearLayout.LayoutParams pillLp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            actionsRow.addView(saveBtn, pillLp3);
+
+            card.addView(actionsRow, LayoutHelper.createLinear(-1, -2));
+
+            topContainer.addView(card, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 3));
+
+            // 2. Segmented M3 Tonal Hint Card (bottom segment: 6dp top, 24dp bottom)
+            LinearLayout hintCard = new LinearLayout(context);
+            hintCard.setOrientation(LinearLayout.HORIZONTAL);
+            hintCard.setGravity(Gravity.CENTER_VERTICAL);
+            hintCard.setBackground(createM3Shape(pal.surfaceContainerLow, 6, 24, 0));
+            hintCard.setPadding(
+                    AndroidUtilities.dp(16), AndroidUtilities.dp(12),
+                    AndroidUtilities.dp(16), AndroidUtilities.dp(12)
+            );
 
             TextView hintView = new TextView(context);
             hintView.setText(loc(
-                    "Tap a reaction above to move the cursor. Tap an emoji below to add or remove it, or ⌫ to delete.",
-                    "Нажмите на реакцию выше, чтобы переставить курсор. Нажмите на эмодзи внизу чтобы добавить или убрать, или ⌫ для удаления."
+                    "Tap a reaction above to move the cursor. Tap an emoji below to add or remove it, or use backspace to delete.",
+                    "Нажмите на реакцию выше, чтобы переставить курсор. Нажмите на эмодзи внизу, чтобы добавить или убрать, или кнопку удаления."
             ));
             hintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            hintView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-            hintView.setPadding(AndroidUtilities.dp(18), AndroidUtilities.dp(2),
-                    AndroidUtilities.dp(18), AndroidUtilities.dp(12));
-            topContainer.addView(hintView, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            hintView.setLineSpacing(AndroidUtilities.dp(2), 1.0f);
+            hintView.setTextColor(pal.onSurfaceVariant);
+            hintCard.addView(hintView, LayoutHelper.createLinear(-1, -2));
+
+            topContainer.addView(hintCard, LayoutHelper.createLinear(-1, -2));
 
             content.addView(topScroll, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-            // ---- Bottom native SelectAnimatedEmojiDialog (TYPE_CHAT_REACTIONS = 6) + BackSpace ----
+            // ---- Bottom M3 Sheet wrapping native SelectAnimatedEmojiDialog (TYPE_CHAT_REACTIONS = 6) ----
             bottomWrap = new FrameLayout(context);
-            bottomWrap.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-            bottomWrap.setPadding(0, 0, 0, AndroidUtilities.navigationBarHeight);
+            bottomWrap.setBackground(createM3Shape(pal.surfaceContainerLow, 28, 0, 0));
+            bottomWrap.setClipToOutline(true);
+            bottomWrap.setClipToPadding(false);
+            bottomWrap.setPadding(0, 0, 0, navBottom);
+
+            LinearLayout sheetContent = new LinearLayout(context);
+            sheetContent.setOrientation(LinearLayout.VERTICAL);
+            sheetContent.setGravity(Gravity.CENTER_HORIZONTAL);
+
+            // Subtle M3 Bottom Sheet Drag Handle Pill
+            View dragHandle = new View(context);
+            dragHandle.setBackground(createM3Shape(pal.outlineVariant, 999, 999, 0));
+            LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(
+                    AndroidUtilities.dp(36), AndroidUtilities.dp(4));
+            handleLp.topMargin = AndroidUtilities.dp(10);
+            handleLp.bottomMargin = AndroidUtilities.dp(4);
+            sheetContent.addView(dragHandle, handleLp);
 
             emojiDialog = createPickerEmojiDialog(
-                    this, context, getResourceProvider(),
-                    Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, getResourceProvider()));
+                    this, context, getResourceProvider(), pal.primary);
             if (emojiDialog == null) {
+                topContainer.setPadding(
+                        AndroidUtilities.dp(16),
+                        AndroidUtilities.dp(10),
+                        AndroidUtilities.dp(16),
+                        AndroidUtilities.dp(24) + navBottom
+                );
                 return fragmentView = root;
             }
             installPickerHooks();
             emojiDialog.setDrawBackground(false);
             emojiDialog.setAnimationsEnabled(false);
             emojiDialog.setClipChildren(false);
-            emojiDialog.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+            emojiDialog.setBackgroundColor(pal.surfaceContainerLow);
 
             ArrayList<Object> recents = new ArrayList<>();
             LinkedHashSet<String> seenRecent = new LinkedHashSet<>();
@@ -2062,7 +2388,9 @@ public class Main {
             } catch (Throwable ignore) {
             }
 
-            bottomWrap.addView(emojiDialog, LayoutHelper.createFrame(-1, -2, Gravity.BOTTOM));
+            sheetContent.addView(emojiDialog, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            bottomWrap.addView(sheetContent, LayoutHelper.createFrame(-1, -2, Gravity.BOTTOM));
 
             content.addView(bottomWrap, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -2086,6 +2414,9 @@ public class Main {
         private void toggleEmoji(String key) {
             if (key == null || key.isEmpty()) {
                 return;
+            }
+            if (emojiDialog != null) {
+                emojiDialog.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             }
             int existing = selected.indexOf(key);
             if (existing >= 0) {
