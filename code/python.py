@@ -1,5 +1,6 @@
 import base64
 import json
+import threading
 import traceback
 import zlib
 
@@ -15,7 +16,7 @@ __id__ = "custom_recent_reactions"
 __name__ = "Custom Recent Reactions"
 __description__ = "Replace the recent reactions in the message reaction panel with your own set."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.3.0"
+__version__ = "3.3.1"
 __icon__ = "MaxExteraPluginsStickers/25"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.10.6"
@@ -714,18 +715,31 @@ class CustomRecentReactions(BasePlugin):
             self._author_helper.on_event(event_type)
 
     def on_plugin_load(self):
+        self._unloaded = False
         self._author_helper = AuthorChannelHelper(self, icon_sticker=globals().get("__icon__", "MaxExteraPluginsStickers/1"))
         self._author_helper.on_load()
         self.dex = Dex(ENTRY_CLASS)
-        # The dex module guards itself against a second copy (engine
-        # auto-load) via a system property; either way load() is safe.
-        try:
-            self.dex.load()
-        except Exception:
-            self.log("dex load failed:\n" + traceback.format_exc())
-        self._push_config()
+
+        def _bg_load():
+            if getattr(self, "_unloaded", False):
+                return
+            try:
+                self.dex.load()
+            except Exception:
+                self.log("dex load failed:\n" + traceback.format_exc())
+                return
+            if getattr(self, "_unloaded", False):
+                try:
+                    self.dex.unload()
+                except Exception:
+                    pass
+                return
+            self._push_config()
+
+        threading.Thread(target=_bg_load, daemon=True, name="CRR-init").start()
 
     def on_plugin_unload(self):
+        self._unloaded = True
         if hasattr(self, "_author_helper"):
             self._author_helper.on_unload()
         try:
