@@ -155,6 +155,14 @@ public class Main {
     private static Field fVrEmojicon;
     private static Method mOnReactionClicked;
 
+    // ElevatedMessageMenuDialog support (exteraGram 13.4+ "Lift message" menu)
+    private static Class<?> elevatedReactionsHostClass;
+    private static Field fElevatedHostDialog;
+    private static Field fElevatedReactionsView;
+    private static Field fElevatedLayoutInput;
+    private static Field fElevatedInputReactionsHeight;
+    private static Method mElevatedRequestReflow;
+
     // extra-row state per panel (weak: panels are short-lived views)
     private static final Map<ReactionsContainerLayout, ExtraRowState> extraStates = new WeakHashMap<>();
     // panels being dismissed: extra-row work must stop immediately so the
@@ -687,6 +695,8 @@ public class Main {
         hookDispatchDraw();
         hookWindowContainerDraw();
         hookSetCustomEmojiEnterProgress();
+        hookElevatedMessageMenu();
+        hookMessageMenuPreviewCell();
     }
 
     private static boolean isPanelClosing(ReactionsContainerLayout rcl) {
@@ -897,6 +907,153 @@ public class Main {
             }
         } catch (Throwable t) {
             log("hook setCustomEmojiEnterProgress failed: " + t);
+        }
+    }
+
+    private static void hookElevatedMessageMenu() {
+        try {
+            Class<?> dialogClass = Class.forName(
+                    "com.exteragram.messenger.messagemenu.ui.ElevatedMessageMenuDialog");
+            elevatedReactionsHostClass = Class.forName(
+                    "com.exteragram.messenger.messagemenu.ui.ElevatedMessageMenuDialog$ReactionsHost");
+            fElevatedHostDialog = elevatedReactionsHostClass.getDeclaredField("this$0");
+            fElevatedHostDialog.setAccessible(true);
+            fElevatedReactionsView = dialogClass.getDeclaredField("reactionsView");
+            fElevatedReactionsView.setAccessible(true);
+            fElevatedLayoutInput = dialogClass.getDeclaredField("layoutInput");
+            fElevatedLayoutInput.setAccessible(true);
+            Class<?> inputClass = Class.forName(
+                    "com.exteragram.messenger.messagemenu.ui.MessageMenuLayoutHelper$Input");
+            fElevatedInputReactionsHeight = inputClass.getDeclaredField("reactionsHeight");
+            fElevatedInputReactionsHeight.setAccessible(true);
+            mElevatedRequestReflow = dialogClass.getMethod("requestReflow");
+            mElevatedRequestReflow.setAccessible(true);
+
+            Set<XC_MethodHook.Unhook> s = XposedBridge.hookAllMethods(
+                    dialogClass, "measureReactions", new XC_MethodHook() {
+                        @Override
+                        public void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (!anyExtraRowActive || param.thisObject == null) {
+                                    return;
+                                }
+                                Object dialog = param.thisObject;
+                                Object rvObj = fElevatedReactionsView.get(dialog);
+                                if (!(rvObj instanceof ReactionsContainerLayout)) {
+                                    return;
+                                }
+                                ReactionsContainerLayout rcl = (ReactionsContainerLayout) rvObj;
+                                ExtraRowState st;
+                                synchronized (extraStates) {
+                                    st = extraStates.get(rcl);
+                                }
+                                if (st == null || st.keys == null || st.targetRclHeight <= 0) {
+                                    return;
+                                }
+                                int targetH = st.targetRclHeight;
+                                if (rcl.getMeasuredHeight() != targetH) {
+                                    ViewGroup.LayoutParams lp = rcl.getLayoutParams();
+                                    if (lp != null) {
+                                        lp.height = targetH;
+                                    }
+                                    int mw = rcl.getMeasuredWidth();
+                                    if (mw > 0) {
+                                        rcl.measure(
+                                                View.MeasureSpec.makeMeasureSpec(mw, View.MeasureSpec.EXACTLY),
+                                                View.MeasureSpec.makeMeasureSpec(targetH, View.MeasureSpec.EXACTLY));
+                                    }
+                                }
+                                Object input = fElevatedLayoutInput.get(dialog);
+                                if (input != null && fElevatedInputReactionsHeight.getInt(input) != targetH) {
+                                    fElevatedInputReactionsHeight.setInt(input, targetH);
+                                }
+                            } catch (Throwable ignore) {
+                            }
+                        }
+                    });
+            if (s != null) {
+                hooks.addAll(s);
+            }
+        } catch (Throwable ignore) {
+            // Host version does not have ElevatedMessageMenuDialog
+            elevatedReactionsHostClass = null;
+            fElevatedHostDialog = null;
+            fElevatedReactionsView = null;
+            fElevatedLayoutInput = null;
+            fElevatedInputReactionsHeight = null;
+            mElevatedRequestReflow = null;
+        }
+    }
+
+    private static void requestElevatedReflowIfNeeded(ReactionsContainerLayout rcl) {
+        if (rcl == null || elevatedReactionsHostClass == null || fElevatedHostDialog == null
+                || mElevatedRequestReflow == null) {
+            return;
+        }
+        try {
+            Object parent = rcl.getParent();
+            if (parent != null && elevatedReactionsHostClass.isInstance(parent)) {
+                Object dialog = fElevatedHostDialog.get(parent);
+                if (dialog != null) {
+                    mElevatedRequestReflow.invoke(dialog);
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static void hookMessageMenuPreviewCell() {
+        try {
+            Class<?> cellClass = Class.forName(
+                    "com.exteragram.messenger.preferences.chats.components.MessageMenuPreviewCell");
+            final Field fReactionsView = cellClass.getDeclaredField("reactionsView");
+            fReactionsView.setAccessible(true);
+            final Field fSelectedElevatedY = cellClass.getDeclaredField("selectedElevatedY");
+            fSelectedElevatedY.setAccessible(true);
+            final Field fMenuTopElevated = cellClass.getDeclaredField("menuTopElevated");
+            fMenuTopElevated.setAccessible(true);
+            final Field fMenuTopClassic = cellClass.getDeclaredField("menuTopClassic");
+            fMenuTopClassic.setAccessible(true);
+
+            Set<XC_MethodHook.Unhook> s = XposedBridge.hookAllMethods(
+                    cellClass, "onMeasure", new XC_MethodHook() {
+                        @Override
+                        public void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (!anyExtraRowActive || param.thisObject == null) {
+                                    return;
+                                }
+                                Object cell = param.thisObject;
+                                Object rvObj = fReactionsView.get(cell);
+                                if (!(rvObj instanceof ReactionsContainerLayout)) {
+                                    return;
+                                }
+                                ReactionsContainerLayout rcl = (ReactionsContainerLayout) rvObj;
+                                ExtraRowState st;
+                                synchronized (extraStates) {
+                                    st = extraStates.get(rcl);
+                                }
+                                if (st == null || st.keys == null || st.targetRclHeight <= 0) {
+                                    return;
+                                }
+                                int delta = st.btnHeight > 0
+                                        ? Math.max(0, st.btnHeight - AndroidUtilities.dp(14))
+                                        : Math.max(0, st.targetRclHeight - AndroidUtilities.dp(56));
+                                if (delta <= 0) {
+                                    return;
+                                }
+                                fSelectedElevatedY.setInt(cell, fSelectedElevatedY.getInt(cell) + delta);
+                                fMenuTopElevated.setInt(cell, fMenuTopElevated.getInt(cell) + delta);
+                                fMenuTopClassic.setInt(cell, fMenuTopClassic.getInt(cell) + delta);
+                            } catch (Throwable ignore) {
+                            }
+                        }
+                    });
+            if (s != null) {
+                hooks.addAll(s);
+            }
+        } catch (Throwable ignore) {
+            // Host version does not have MessageMenuPreviewCell
         }
     }
 
@@ -1316,6 +1473,7 @@ public class Main {
             if (vr8 != null) {
                 ensureX8(rcl, st, vr8, cellW, btnH);
             }
+            int prevTargetH = st.targetRclHeight;
             st.targetRclHeight = targetRclH;
             st.targetRvHeight = rowH;
             st.bottomPad = bottomPad;
@@ -1325,6 +1483,9 @@ public class Main {
             st.pending = false;
             anyExtraRowActive = true;
             hideNativeNext(rcl);
+            if (prevTargetH != targetRclH || rcl.getMeasuredHeight() != targetRclH) {
+                requestElevatedReflowIfNeeded(rcl);
+            }
         } catch (Throwable t) {
             log("finishExtraRow: " + t);
             synchronized (extraStates) {
@@ -1691,6 +1852,7 @@ public class Main {
                         lp.height = -2;
                         rcl.setLayoutParams(lp);
                         rcl.requestLayout();
+                        requestElevatedReflowIfNeeded(rcl);
                     }
                 } catch (Throwable ignore) {
                 }
