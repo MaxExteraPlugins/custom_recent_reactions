@@ -112,6 +112,7 @@ public class Main {
     private static ArrayList<Object> builtList;
     private static int builtGen = -1;
     private static int builtAccount = -1;
+    private static boolean builtHadAvailable;
 
     private static List<String> stdEmojiCache;
     private static long stdEmojiCacheAt;
@@ -129,6 +130,9 @@ public class Main {
 
     // reflection, resolved once
     private static Field fType;
+    private static Field fAllReactionsAvailable;
+    private static Field fHitLimit;
+    private static Field fCurrentAccount;
     private static Field fGlassBg;
     private static Field fCustomContainer;
     private static Field fPlusIcon;
@@ -380,9 +384,11 @@ public class Main {
             }
         } catch (Throwable ignore) {
         }
-        availableSetCache = out;
-        availableSetCacheAccount = account;
-        availableSetCacheAt = now;
+        if (!out.isEmpty()) {
+            availableSetCache = out;
+            availableSetCacheAccount = account;
+            availableSetCacheAt = now;
+        }
         return out;
     }
 
@@ -405,9 +411,11 @@ public class Main {
             }
         } catch (Throwable ignore) {
         }
-        stdEmojiCache = out;
-        stdEmojiCacheAccount = account;
-        stdEmojiCacheAt = now;
+        if (!out.isEmpty()) {
+            stdEmojiCache = out;
+            stdEmojiCacheAccount = account;
+            stdEmojiCacheAt = now;
+        }
         return out;
     }
 
@@ -435,8 +443,10 @@ public class Main {
             }
         }
         int gen = cfgGen;
+        boolean hasAvailable = !availableEmoticons(account).isEmpty();
         synchronized (buildLock) {
-            if (builtList != null && builtGen == gen && builtAccount == account) {
+            if (builtList != null && builtGen == gen && builtAccount == account
+                    && (builtHadAvailable || !hasAvailable)) {
                 return builtList;
             }
         }
@@ -463,15 +473,14 @@ public class Main {
                 if (emoji.startsWith("e:")) {
                     emoji = emoji.substring(2).trim();
                 }
-                if (emoji.endsWith("\uFE0F")) {
-                    emoji = emoji.substring(0, emoji.length() - 1);
-                }
                 if (emoji.isEmpty()) {
                     continue;
                 }
+                // Match against server TL_availableReaction strings before stripping FE0F
+                // so reactions that require FE0F on the server keep their exact emoticon.
                 String matched = matchEmoticon(emoji, account);
                 vr = vrFromEmojicon(matched);
-                key = "e:" + matched;
+                key = "e:" + matched.replace("\uFE0F", "");
             }
             if (vr != null && seen.add(key)) {
                 out.add(vr);
@@ -481,27 +490,20 @@ public class Main {
             List<String> std = standardEmojis(account);
             for (int i = 0; i < std.size(); i++) {
                 String se = std.get(i);
-                if (se == null) {
+                if (se == null || se.isEmpty()) {
                     continue;
                 }
-                se = se.replace("\uFE0F", "");
-                if (se.isEmpty()) {
+                String seNorm = se.replace("\uFE0F", "");
+                if (seNorm.isEmpty()) {
                     continue;
                 }
-                boolean dup = false;
-                for (String k : seen) {
-                    if (k.startsWith("e:") && k.substring(2).replace("\uFE0F", "").equals(se)) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) {
+                String normKey = "e:" + seNorm;
+                if (seen.contains(normKey)) {
                     continue;
                 }
-                Object vr = vrFromEmojicon(matchEmoticon(se, account));
-                if (vr != null) {
+                Object vr = vrFromEmojicon(se);
+                if (vr != null && seen.add(normKey)) {
                     out.add(vr);
-                    seen.add("e:" + se);
                 }
             }
         }
@@ -510,6 +512,7 @@ public class Main {
             builtList = result;
             builtGen = gen;
             builtAccount = account;
+            builtHadAvailable = hasAvailable;
         }
         return result;
     }
@@ -520,6 +523,9 @@ public class Main {
 
     private static void initReflection() {
         fType = resolveField("type");
+        fAllReactionsAvailable = resolveField("allReactionsAvailable");
+        fHitLimit = resolveField("hitLimit");
+        fCurrentAccount = resolveField("currentAccount");
         fGlassBg = resolveField("glassBackground");
         fCustomContainer = resolveField("customReactionsContainer");
         fPlusIcon = resolveField("customEmojiReactionsIconView");
@@ -676,6 +682,50 @@ public class Main {
         }
     }
 
+    private static boolean isAllReactionsAvailable(ReactionsContainerLayout rcl) {
+        if (fAllReactionsAvailable == null || rcl == null) {
+            return true;
+        }
+        try {
+            return fAllReactionsAvailable.getBoolean(rcl);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static boolean isHitLimit(ReactionsContainerLayout rcl) {
+        if (fHitLimit == null || rcl == null) {
+            return false;
+        }
+        try {
+            return fHitLimit.getBoolean(rcl);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static int getCurrentAccount(ReactionsContainerLayout rcl) {
+        if (fCurrentAccount != null && rcl != null) {
+            try {
+                return fCurrentAccount.getInt(rcl);
+            } catch (Throwable ignore) {
+            }
+        }
+        try {
+            return UserConfig.selectedAccount;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static boolean canOverridePanel(ReactionsContainerLayout rcl) {
+        return rcl != null
+                && panelType(rcl) == 0
+                && !rcl.channelReactions
+                && !isHitLimit(rcl)
+                && isAllReactionsAvailable(rcl);
+    }
+
     private static boolean isExtraRowTarget(ReactionsContainerLayout rcl) {
         if (!anyExtraRowActive || rcl == null) {
             return false;
@@ -715,18 +765,23 @@ public class Main {
                                     return;
                                 }
                                 ReactionsContainerLayout rcl = (ReactionsContainerLayout) param.thisObject;
-                                if (panelType(rcl) != 0 || rcl.channelReactions) {
+                                if (!canOverridePanel(rcl)) {
                                     return;
                                 }
-                                int account;
-                                try {
-                                    account = UserConfig.selectedAccount;
-                                } catch (Throwable t) {
-                                    account = 0;
-                                }
+                                int account = getCurrentAccount(rcl);
                                 List<Object> list = buildReactionsList(account);
                                 if (list != null && !list.isEmpty()) {
-                                    param.args[0] = new ArrayList<>(list);
+                                    ArrayList<Object> replaced = new ArrayList<>(list.size() + 1);
+                                    List<?> orig = (List<?>) param.args[0];
+                                    for (int i = 0; i < orig.size(); i++) {
+                                        Object o = orig.get(i);
+                                        if (vrIsStar(o)) {
+                                            replaced.add(o);
+                                            break;
+                                        }
+                                    }
+                                    replaced.addAll(list);
+                                    param.args[0] = replaced;
                                 }
                             } catch (Throwable t) {
                                 log("setList: " + t);
@@ -741,7 +796,16 @@ public class Main {
                                     return;
                                 }
                                 ReactionsContainerLayout rcl = (ReactionsContainerLayout) param.thisObject;
-                                if (panelType(rcl) != 0 || rcl.channelReactions) {
+                                if (!canOverridePanel(rcl)) {
+                                    if (isExtraRowTarget(rcl)) {
+                                        ExtraRowState st;
+                                        synchronized (extraStates) {
+                                            st = extraStates.get(rcl);
+                                        }
+                                        if (st != null) {
+                                            teardownExtraRow(rcl, st);
+                                        }
+                                    }
                                     return;
                                 }
                                 // tear down a stale extra row if the mode got switched off
