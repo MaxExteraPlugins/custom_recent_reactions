@@ -373,12 +373,12 @@ public class Main {
         }
         HashSet<String> out = new HashSet<>();
         try {
-            List<TLRPC.TL_availableReaction> rl =
-                    MediaDataController.getInstance(account).getEnabledReactionsList();
+            List<?> rl = MediaDataController.getInstance(account).getEnabledReactionsList();
             if (rl != null) {
-                for (TLRPC.TL_availableReaction r : rl) {
-                    if (r != null && r.reaction != null) {
-                        out.add(r.reaction);
+                for (Object r : rl) {
+                    String rx = getStrFieldCompat(r, "reaction");
+                    if (r != null && rx != null) {
+                        out.add(rx);
                     }
                 }
             }
@@ -400,12 +400,12 @@ public class Main {
         }
         ArrayList<String> out = new ArrayList<>();
         try {
-            List<TLRPC.TL_availableReaction> rl =
-                    MediaDataController.getInstance(account).getEnabledReactionsList();
+            List<?> rl = MediaDataController.getInstance(account).getEnabledReactionsList();
             if (rl != null) {
-                for (TLRPC.TL_availableReaction r : rl) {
-                    if (r != null && !r.premium && r.reaction != null && !out.contains(r.reaction)) {
-                        out.add(r.reaction);
+                for (Object r : rl) {
+                    String rx = getStrFieldCompat(r, "reaction");
+                    if (r != null && !getBoolFieldCompat(r, "premium") && rx != null && !out.contains(rx)) {
+                        out.add(rx);
                     }
                 }
             }
@@ -1050,12 +1050,19 @@ public class Main {
     }
 
     private static void requestElevatedReflowIfNeeded(ReactionsContainerLayout rcl) {
-        if (rcl == null || elevatedReactionsHostClass == null || fElevatedHostDialog == null
-                || mElevatedRequestReflow == null) {
+        if (rcl == null) {
             return;
         }
         try {
             Object parent = rcl.getParent();
+            if (parent != null && previewCellClass != null && previewCellClass.isInstance(parent)) {
+                ((View) parent).requestLayout();
+                return;
+            }
+            if (elevatedReactionsHostClass == null || fElevatedHostDialog == null
+                    || mElevatedRequestReflow == null) {
+                return;
+            }
             if (parent != null && elevatedReactionsHostClass.isInstance(parent)) {
                 Object dialog = fElevatedHostDialog.get(parent);
                 if (dialog != null) {
@@ -1066,18 +1073,49 @@ public class Main {
         }
     }
 
+    private static Class<?> previewCellClass;
+
+    private static Field findDeclaredFieldCompat(Class<?> cls, String... names) {
+        if (cls == null || names == null) {
+            return null;
+        }
+        for (String name : names) {
+            try {
+                Field f = cls.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (Throwable ignore) {
+            }
+        }
+        return null;
+    }
+
     private static void hookMessageMenuPreviewCell() {
         try {
             Class<?> cellClass = Class.forName(
                     "com.exteragram.messenger.preferences.chats.components.MessageMenuPreviewCell");
-            final Field fReactionsView = cellClass.getDeclaredField("reactionsView");
-            fReactionsView.setAccessible(true);
-            final Field fSelectedElevatedY = cellClass.getDeclaredField("selectedElevatedY");
-            fSelectedElevatedY.setAccessible(true);
-            final Field fMenuTopElevated = cellClass.getDeclaredField("menuTopElevated");
-            fMenuTopElevated.setAccessible(true);
-            final Field fMenuTopClassic = cellClass.getDeclaredField("menuTopClassic");
-            fMenuTopClassic.setAccessible(true);
+            previewCellClass = cellClass;
+            final Field fReactionsView = findDeclaredFieldCompat(cellClass, "reactionsView");
+            final Field fSelectedElevatedY = findDeclaredFieldCompat(cellClass, "selectedElevatedY");
+            final Field fMenuTopElevated = findDeclaredFieldCompat(
+                    cellClass, "menuVisualTopElevated", "menuTopElevated");
+            final Field fMenuTopClassic = findDeclaredFieldCompat(
+                    cellClass, "menuVisualTopClassic", "menuTopClassic");
+            if (fReactionsView == null || fSelectedElevatedY == null
+                    || fMenuTopElevated == null || fMenuTopClassic == null) {
+                return;
+            }
+            final Field fReactionsScale = findDeclaredFieldCompat(cellClass, "reactionsScale");
+            final Field fBackdropScene = findDeclaredFieldCompat(cellClass, "backdropScene");
+            final Field fScrimOverlay = findDeclaredFieldCompat(cellClass, "scrimOverlayView");
+            final Field fBlurDirty = findDeclaredFieldCompat(cellClass, "blurDirty");
+            Method setMeasDim = null;
+            try {
+                setMeasDim = View.class.getDeclaredMethod("setMeasuredDimension", int.class, int.class);
+                setMeasDim.setAccessible(true);
+            } catch (Throwable ignore) {
+            }
+            final Method fSetMeasuredDimension = setMeasDim;
 
             Set<XC_MethodHook.Unhook> s = XposedBridge.hookAllMethods(
                     cellClass, "onMeasure", new XC_MethodHook() {
@@ -1088,6 +1126,9 @@ public class Main {
                                     return;
                                 }
                                 Object cell = param.thisObject;
+                                if (!(cell instanceof View)) {
+                                    return;
+                                }
                                 Object rvObj = fReactionsView.get(cell);
                                 if (!(rvObj instanceof ReactionsContainerLayout)) {
                                     return;
@@ -1100,15 +1141,56 @@ public class Main {
                                 if (st == null || st.keys == null || st.targetRclHeight <= 0) {
                                     return;
                                 }
-                                int delta = st.btnHeight > 0
+                                int rawDelta = st.btnHeight > 0
                                         ? Math.max(0, st.btnHeight - AndroidUtilities.dp(14))
                                         : Math.max(0, st.targetRclHeight - AndroidUtilities.dp(56));
+                                if (rawDelta <= 0) {
+                                    return;
+                                }
+                                float scale = 1f;
+                                if (fReactionsScale != null) {
+                                    try {
+                                        float sc = fReactionsScale.getFloat(cell);
+                                        if (sc > 0.1f && sc <= 1.0f) {
+                                            scale = sc;
+                                        }
+                                    } catch (Throwable ignore) {
+                                    }
+                                }
+                                int delta = Math.max(0, Math.round(rawDelta * scale));
                                 if (delta <= 0) {
                                     return;
                                 }
                                 fSelectedElevatedY.setInt(cell, fSelectedElevatedY.getInt(cell) + delta);
                                 fMenuTopElevated.setInt(cell, fMenuTopElevated.getInt(cell) + delta);
                                 fMenuTopClassic.setInt(cell, fMenuTopClassic.getInt(cell) + delta);
+
+                                View cellView = (View) cell;
+                                int mw = cellView.getMeasuredWidth();
+                                int mh = cellView.getMeasuredHeight() + delta;
+                                if (mw > 0 && mh > 0 && fSetMeasuredDimension != null) {
+                                    int wSpec = View.MeasureSpec.makeMeasureSpec(mw, View.MeasureSpec.EXACTLY);
+                                    int hSpec = View.MeasureSpec.makeMeasureSpec(mh, View.MeasureSpec.EXACTLY);
+                                    if (fBackdropScene != null) {
+                                        Object bd = fBackdropScene.get(cell);
+                                        if (bd instanceof View) {
+                                            ((View) bd).measure(wSpec, hSpec);
+                                        }
+                                    }
+                                    if (fScrimOverlay != null) {
+                                        Object scv = fScrimOverlay.get(cell);
+                                        if (scv instanceof View) {
+                                            ((View) scv).measure(wSpec, hSpec);
+                                        }
+                                    }
+                                    if (fBlurDirty != null) {
+                                        try {
+                                            fBlurDirty.setBoolean(cell, true);
+                                        } catch (Throwable ignore) {
+                                        }
+                                    }
+                                    fSetMeasuredDimension.invoke(cell, mw, mh);
+                                }
                             } catch (Throwable ignore) {
                             }
                         }
@@ -2196,7 +2278,7 @@ public class Main {
         private TextView countBadge;
         private final ArrayList<String> selected = new ArrayList<>();
         private final ArrayList<Integer> itemCharOffsets = new ArrayList<>();
-        private final HashMap<String, TLRPC.TL_availableReaction> availableByEmoji = new HashMap<>();
+        private final HashMap<String, Object> availableByEmoji = new HashMap<>();
         private int cursorIndex = 0;
         private boolean isUpdatingText = false;
         private boolean changed = false;
@@ -2217,13 +2299,13 @@ public class Main {
                 }
             }
             try {
-                List<TLRPC.TL_availableReaction> avail = MediaDataController
-                        .getInstance(currentAccount).getReactionsList();
+                List<?> avail = MediaDataController.getInstance(currentAccount).getReactionsList();
                 if (avail != null) {
                     for (int i = 0; i < avail.size(); i++) {
-                        TLRPC.TL_availableReaction r = avail.get(i);
-                        if (r != null && r.reaction != null) {
-                            availableByEmoji.put(r.reaction.replace("\uFE0F", ""), r);
+                        Object r = avail.get(i);
+                        String rx = getStrFieldCompat(r, "reaction");
+                        if (r != null && rx != null) {
+                            availableByEmoji.put(rx.replace("\uFE0F", ""), r);
                         }
                     }
                 }
@@ -2296,7 +2378,8 @@ public class Main {
             updateSubtitle();
 
             ActionBarMenu menu = actionBar.createMenu();
-            menu.addItem(1, org.telegram.messenger.R.drawable.ic_ab_done);
+            int doneIcon = getDrawableIdCompat(actionBar.getContext(), "ic_ab_done");
+            menu.addItem(1, doneIcon);
 
             actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
                 @Override
@@ -2708,13 +2791,17 @@ public class Main {
                         } else {
                             String emoji = item.startsWith("e:") ? item.substring(2) : item;
                             String norm = emoji.replace("\uFE0F", "");
-                            TLRPC.TL_availableReaction avail = availableByEmoji.get(norm);
-                            if (avail != null && avail.activate_animation != null) {
-                                AnimatedEmojiSpan span = ReactionsUtils.createAnimatedEmojiSpan(
-                                        avail.activate_animation, avail.activate_animation.id,
-                                        editText.getFontMetricsInt());
-                                span.setAdded();
-                                ssb.append(ReactionsUtils.createSpannableText(span, avail.reaction));
+                            Object avail = availableByEmoji.get(norm);
+                            Object animDoc = getObjFieldCompat(avail, "activate_animation");
+                            String rx = getStrFieldCompat(avail, "reaction");
+                            if (avail != null && animDoc != null) {
+                                AnimatedEmojiSpan span = createAnimEmojiSpanCompat(animDoc, getLongFieldCompat(animDoc, "id"), editText.getFontMetricsInt());
+                                if (span != null) {
+                                    span.setAdded();
+                                    ssb.append(ReactionsUtils.createSpannableText(span, rx != null ? rx : emoji));
+                                } else {
+                                    ssb.append(emoji);
+                                }
                             } else {
                                 try {
                                     CharSequence cs = Emoji.replaceEmoji(
@@ -2938,11 +3025,13 @@ public class Main {
                                     return;
                                 }
                                 param.setResult(null);
-                                TLRPC.Document doc = param.args != null && param.args.length > 1
-                                        && param.args[1] instanceof TLRPC.Document
-                                        ? (TLRPC.Document) param.args[1] : null;
-                                if (doc != null && doc.id != 0) {
-                                    toggleEmoji("doc:" + doc.id);
+                                Object doc = (param.args != null && param.args.length > 1
+                                        && param.args[1] != null
+                                        && param.args[1].getClass().getName().contains("Document"))
+                                        ? param.args[1] : null;
+                                long dId = getLongFieldCompat(doc, "id");
+                                if (doc != null && dId != 0) {
+                                    toggleEmoji("doc:" + dId);
                                 }
                             }
                         }));
@@ -2964,8 +3053,9 @@ public class Main {
                                         ? (AnimatedEmojiSpan) param.args[1] : null;
                                 if (span != null) {
                                     long docId = span.getDocumentId();
-                                    if (docId == 0 && span.document != null) {
-                                        docId = span.document.id;
+                                    if (docId == 0) {
+                                        Object sdoc = getObjFieldCompat(span, "document");
+                                        docId = getLongFieldCompat(sdoc, "id");
                                     }
                                     if (docId != 0) {
                                         toggleEmoji("doc:" + docId);
@@ -2989,14 +3079,17 @@ public class Main {
                                 param.setResult(null);
                                 Long documentId = param.args != null && param.args.length > 1 && param.args[1] instanceof Long
                                         ? (Long) param.args[1] : null;
-                                TLRPC.Document doc = param.args != null && param.args.length > 2 && param.args[2] instanceof TLRPC.Document
-                                        ? (TLRPC.Document) param.args[2] : null;
+                                Object doc = (param.args != null && param.args.length > 2
+                                        && param.args[2] != null
+                                        && param.args[2].getClass().getName().contains("Document"))
+                                        ? param.args[2] : null;
                                 String emoticon = argc >= 6 && param.args != null && param.args.length > 5 && param.args[5] instanceof String
                                         ? (String) param.args[5] : null;
+                                long dId = getLongFieldCompat(doc, "id");
                                 if (documentId != null && documentId != 0) {
                                     toggleEmoji("doc:" + documentId);
-                                } else if (doc != null && doc.id != 0) {
-                                    toggleEmoji("doc:" + doc.id);
+                                } else if (doc != null && dId != 0) {
+                                    toggleEmoji("doc:" + dId);
                                 } else if (emoticon != null) {
                                     toggleEmoji(normalizeItem("e:" + emoticon));
                                 }
@@ -3107,6 +3200,66 @@ public class Main {
     }
 
     // ==================================================================
+
+    private static Object getObjFieldCompat(Object o, String name) {
+        if (o == null) return null;
+        Class<?> c = o.getClass();
+        while (c != null && c != Object.class) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(o);
+            } catch (NoSuchFieldException ignored) {
+                c = c.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String getStrFieldCompat(Object o, String name) {
+        Object v = getObjFieldCompat(o, name);
+        return v instanceof String ? (String) v : null;
+    }
+
+    private static boolean getBoolFieldCompat(Object o, String name) {
+        Object v = getObjFieldCompat(o, name);
+        return Boolean.TRUE.equals(v);
+    }
+
+    private static long getLongFieldCompat(Object o, String name) {
+        Object v = getObjFieldCompat(o, name);
+        return v instanceof Number ? ((Number) v).longValue() : 0L;
+    }
+
+    private static int getDrawableIdCompat(Context ctx, String name) {
+        if (ctx != null) {
+            try {
+                int id = ctx.getResources().getIdentifier(name, "drawable", ctx.getPackageName());
+                if (id != 0) return id;
+            } catch (Throwable ignored) {}
+        }
+        try {
+            return Class.forName("org.telegram.messenger.R$drawable").getField(name).getInt(null);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static AnimatedEmojiSpan createAnimEmojiSpanCompat(Object doc, long id, android.graphics.Paint.FontMetricsInt fm) {
+        try {
+            for (Method m : ReactionsUtils.class.getMethods()) {
+                if ("createAnimatedEmojiSpan".equals(m.getName())) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (pt.length == 3 && pt[0].isInstance(doc) && pt[1] == long.class) {
+                        return (AnimatedEmojiSpan) m.invoke(null, doc, Long.valueOf(id), fm);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
 
     private static void log(String msg) {
         try {

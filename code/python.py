@@ -16,7 +16,18 @@ __id__ = "custom_recent_reactions"
 __name__ = "Custom Recent Reactions"
 __description__ = "Replace the recent reactions in the message reaction panel with your own set."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.3.6"
+__version__ = "3.3.9"
+
+def _tl_new_compat(*names):
+    for _n in names:
+        try:
+            _c = jclass(_n)
+            if _c is not None:
+                return _c()
+        except Exception:
+            pass
+    return None
+
 __icon__ = "MaxExteraPluginsStickers/25"
 __min_version__ = "13.1.1"
 __app_version__ = ">=12.10.6"
@@ -378,7 +389,7 @@ class AuthorChannelHelper:
             mc = MessagesController.getInstance(acc)
             if not mc:
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = _tl_new_compat("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
             req.username = clean_user
             helper_ref = self
             def _on_resolved(response, error):

@@ -1,3 +1,12 @@
+## v3.3.9
+• исправлено перекрытие превью в настройках exteraGram («Меню сообщения») при включённом 2-м ряде реакций на 13.5.0: хук `MessageMenuPreviewCell.onMeasure` обновлён под переименованные поля `menuVisualTopElevated` / `menuVisualTopClassic` (с fallback на старые имена), добавлен учёт `reactionsScale` и расширение высоты превью
+
+## v3.3.8
+• убрано предупреждение `Deprecated TL class` для `TL_contacts_resolveUsername` в Python-части на exteraGram 13.5.0 (`TLMethod_contacts_resolveUsername` с fallback)
+
+## v3.3.7
+• добавлена совместимость с exteraGram / AyuGram 13.5.0 (убраны прямые ссылки на `TLRPC.TL_availableReaction`, `TLRPC.Document` и `R.drawable.ic_ab_done`)
+
 ## v3.3.6
 • обновлена минимальная поддерживаемая версия до 13.1.1
 • ссылки автора и кнопка исходного кода теперь встроены в плагин без фоновой загрузки из сети
